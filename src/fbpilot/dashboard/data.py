@@ -78,10 +78,45 @@ def last_update(_cfg: Config, version: str) -> str | None:
     return Manifest(_cfg.manifest_path).last_fetched_at()
 
 
+@st.cache_data(show_spinner=False)
+def mois_disponibles(_cfg: Config, dataset: str, version: str) -> list[str]:
+    """Mois presents dans la couche brute, du plus recent au plus ancien."""
+    base = _cfg.raw_dir / dataset
+    if not base.exists():
+        return []
+    return sorted(
+        (d.name.removeprefix("month=") for d in base.glob("month=*") if d.is_dir()),
+        reverse=True,
+    )
+
+
+# Colonnes suffisantes aux analyses A5 (decomposition du RAM, part d'AMR) et a
+# la construction des cles. Les alias coexistent : `final_domain` a change de
+# nomenclature en cours de collecte, et load_raw ignore celles qui manquent.
+COLONNES_DOMAINE = [
+    "mtu", "cnec_name", "cne_name", "contingency_name", "cont_name",
+    "direction", "tso", "presolved",
+    "fmax", "fref", "frm", "fav", "amr", "ram",
+]
+
+
 @st.cache_data(show_spinner="Chargement et normalisation...")
-def load_normalized_jao(_cfg: Config, dataset: str, version: str) -> pd.DataFrame | None:
+def load_normalized_jao(
+    _cfg: Config, dataset: str, version: str, month: str | None = None,
+    columns: list[str] | None = None, derniers_jours: int | None = None,
+) -> pd.DataFrame | None:
     """Charge un dataset JAO brut et le normalise. ``None`` si rien n'a encore
     ete telecharge pour ce dataset.
+
+    ``columns`` restreint les colonnes lues : un mois de ``final_domain``
+    occupe 9,34 Go avec ses 70 colonnes contre 1,52 Go avec les 11 utiles, et
+    se charge en 1,8 s au lieu de 33,9.
+
+    ``month`` ("2025-06") borne le chargement. Le laisser a ``None`` charge
+    TOUT le dataset, ce qui n'est raisonnable que pour les petits : sur
+    ``final_domain`` cela represente 109,6 millions de lignes et 5,6 Go, et
+    faisait tomber l'onglet A5 en ArrowMemoryError. Un mois suffit largement
+    a des statistiques agregees, et l'onglet laisse choisir lequel.
 
     Reserve aux datasets JAO : ``normalize_domain`` suppose le schema JAO
     (colonne ``mtu``, alias connus dans ``COLUMN_ALIASES``). Les datasets
@@ -89,7 +124,8 @@ def load_normalized_jao(_cfg: Config, dataset: str, version: str) -> pd.DataFram
     README, section "Suite", etape 3.
     """
     try:
-        raw = load_raw(_cfg, dataset)
+        raw = load_raw(_cfg, dataset, month=month, columns=columns,
+                       derniers_jours=derniers_jours)
     except FileNotFoundError:
         return None
     return normalize_domain(raw, market_tz=_cfg.market_tz)

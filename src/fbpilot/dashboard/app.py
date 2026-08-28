@@ -6,8 +6,15 @@ Lancement :
     # equivalent a :
     uv run streamlit run src/fbpilot/dashboard/app.py
 
-Squelette : une page, six onglets qui suivent le plan d'analyse du README
-(Apercu, A1, A3, A5, A4, Carte). Chaque onglet appelle directement les fonctions de
+Squelette : une page, cinq onglets qui suivent le plan d'analyse du README
+(Apercu, A1, A3, A4, Graphe de zones), plus la page Atlas dans `pages/`.
+
+L'onglet A5 (RAM & AMR) a ete retire : il chargeait `final_domain` en
+entier -- 109,6 millions de lignes, 5,6 Go -- ce qui faisait tomber la
+page en ArrowMemoryError et portait a lui seul l'essentiel des 69 s du
+premier rendu. Les analyses correspondantes restent disponibles dans
+`fbpilot.analysis.value` et le notebook 02, ou la taille du chargement se
+maitrise. Chaque onglet appelle directement les fonctions de
 ``fbpilot.analysis`` -- aucune logique d'analyse n'est dupliquee ici, ce
 module n'est qu'une couche de presentation interactive par-dessus.
 
@@ -40,16 +47,13 @@ from fbpilot.analysis.concentration import (
     concentration_metrics,
 )
 from fbpilot.analysis.value import (
-    amr_share,
     congestion_hours_profile,
     hourly_pattern,
-    link_amr_to_activity,
-    ram_decomposition,
     shadow_price_distribution,
     summarize_period,
 )
 from fbpilot.config import Config, load_config
-from fbpilot.dashboard import atlas, geo
+from fbpilot.dashboard import geo
 from fbpilot.dashboard.data import (
     data_version,
     dataset_version,
@@ -187,37 +191,6 @@ def _tab_a3(cfg: Config) -> None:
     st.line_chart(per_mtu.set_index("mtu_utc")["n_actives"])
 
 
-def _tab_a5(cfg: Config) -> None:
-    domain = load_normalized_jao(cfg, "final_domain", dataset_version(cfg, "final_domain"))
-    if domain is None:
-        st.info("Necessite le dataset `final_domain` (plus couteux, cf. README).")
-        return
-
-    st.subheader("Decomposition du RAM")
-    stats = ram_decomposition(domain)
-    st.dataframe(stats, hide_index=True, width="stretch")
-    if stats.attrs.get("postes_absents"):
-        st.caption(f"Postes absents pour cette region : {stats.attrs['postes_absents']}")
-
-    amr = amr_share(domain)
-    g = amr.attrs.get("global", {})
-    cols = st.columns(3)
-    cols[0].metric("Part d'AMR moyenne", f"{g.get('amr_share_moyen', 0):.1%}")
-    cols[1].metric("Part de lignes avec AMR", f"{g.get('part_lignes_avec_amr', 0):.1%}")
-    cols[2].metric("Lignes exploitables", g.get("n_lignes_exploitables", "-"))
-
-    shadow = load_normalized_jao(cfg, "shadow_prices", dataset_version(cfg, "shadow_prices"))
-    if shadow is not None:
-        linked = link_amr_to_activity(amr, activity_by_cnec(shadow))
-        corr = linked.attrs.get("correlations", {})
-        if corr:
-            st.caption(
-                "Correlation descriptive part d'AMR / taux d'activite (Spearman) : "
-                f"{corr.get('spearman_amr_share_vs_activite', float('nan')):.2f} "
-                f"(n={corr.get('n_cnec', 0)}). Ne prouve rien sur la causalite."
-            )
-
-
 def _tab_a4(cfg: Config) -> None:
     st.info(
         "Pas encore implemente : necessite la jointure JAO x ENTSO-E "
@@ -303,113 +276,6 @@ def _tab_carte(cfg: Config) -> None:
     st.plotly_chart(fig, width="stretch")
 
 
-# -- Atlas : carte a un instant, avec couches ------------------------------
-
-
-@st.cache_data(show_spinner=False)
-def _atlas_jours(_cfg: Config, version: str) -> list:
-    """Journees pour lesquelles la meteo existe.
-
-    ``version`` n'est pas lu dans le corps : il n'est la que pour ENTRER dans
-    la cle de cache. Sans lui, l'ajout d'une journee resterait invisible
-    jusqu'au redemarrage.
-    """
-    return atlas.jours_meteo(_cfg)
-
-
-@st.cache_data(show_spinner="Construction de la carte...", max_entries=64)
-def _atlas_figure(_cfg: Config, jour, heure, couche, etats, version: str):
-    return atlas.figure_atlas(_cfg, jour, heure, couche, etats)
-
-
-@st.fragment
-def _atlas_carte(cfg: Config, jours: list, version: str) -> None:
-    """Carte et ses commandes, isolees dans un fragment.
-
-    Sans ``@st.fragment``, deplacer le curseur d'une heure relance TOUTE la
-    page : Streamlit reexecute le corps de tous les onglets, y compris ceux
-    qui chargent ``final_domain``. Mesure avant / apres : 15,2 s par
-    deplacement contre ~1,3 s pour la carte seule — soit 92 % du temps passe
-    ailleurs que dans ce qu'on regarde. Le fragment borne la reexecution a ce
-    bloc.
-    """
-    gauche, droite = st.columns([3, 1])
-    with droite:
-        st.markdown("**Fond continu**")
-        libelles = {c: v["libelle"] for c, v in atlas.COUCHES.items()}
-        couche = st.radio(
-            "Grandeur affichee",
-            options=[None, *libelles],
-            format_func=lambda c: "Aucun" if c is None else libelles[c],
-            index=3, label_visibility="collapsed",
-        )
-        st.markdown("**CNEC**")
-        etats = []
-        for cle, spec in atlas.ETATS.items():
-            defaut = cle == "actif"
-            if st.checkbox(spec["libelle"], value=defaut, help=spec["aide"],
-                           key=f"atlas_etat_{cle}"):
-                etats.append(cle)
-
-    with gauche:
-        # Les commandes de temps sont SOUS la carte : c'est la carte qu'on
-        # regarde en deplacant le curseur. Streamlit rend dans l'ordre du
-        # code, on reserve donc l'emplacement avant de lire l'heure.
-        emplacement = st.empty()
-        c1, c2 = st.columns([2, 3])
-        with c1:
-            if len(jours) > 1:
-                jour = st.select_slider(
-                    "Date", options=jours, value=jours[len(jours) // 2],
-                    format_func=lambda d: f"{d:%d/%m/%Y}",
-                )
-            else:
-                jour = jours[0]
-                st.caption(f"Une seule journee disponible : {jour:%d/%m/%Y}")
-        with c2:
-            heure = st.slider("Heure (UTC)", 0, 23, 12, format="%d h")
-
-    fig, notes = _atlas_figure(cfg, jour, heure, couche, tuple(etats), version)
-    emplacement.plotly_chart(fig, width="stretch")
-
-    messages = [notes.pop("cnec_n")] if "cnec_n" in notes else []
-    messages += [f"{k} : {v}" for k, v in notes.items()]
-    if messages:
-        st.caption(" · ".join(messages))
-
-
-def _tab_atlas(cfg: Config) -> None:
-    st.caption(
-        "Carte a un instant. Le fond continu porte une grandeur au choix ; les "
-        "CNEC se superposent, colores selon leur etat. Aucune tuile n'est "
-        "appelee : la carte fonctionne hors ligne."
-    )
-
-    version = data_version(cfg)
-    jours = _atlas_jours(cfg, version)
-    if not jours:
-        st.info(
-            "Aucune journee de meteo en cache. Lancez par exemple : "
-            "`python get_data/run_renouvelable.py --start 2025-06-01 "
-            "--end 2025-06-01 --etape meteo`"
-        )
-        return
-
-    _atlas_carte(cfg, jours, version)
-
-    bornes = atlas.jours_cnec(cfg)
-    st.caption(
-        f"Meteo : {len(jours)} journee(s), de {min(jours):%d/%m/%Y} a "
-        f"{max(jours):%d/%m/%Y}."
-        + (f" CNEC : de {bornes[0]:%d/%m/%Y} a {bornes[1]:%d/%m/%Y}." if bornes else "")
-    )
-    st.caption(
-        "Parc : (c) contributeurs OpenStreetMap (ODbL) et MaStR · "
-        "Meteo : Open-Meteo/ERA5 · Realise : ENTSO-E · "
-        "Fond : Natural Earth (domaine public)"
-    )
-
-
 # -- page -----------------------------------------------------------------
 
 
@@ -442,15 +308,13 @@ def main() -> None:
 
     _refresh_panel(cfg)
 
-    apercu, a1, a3, a5, a4, carte, atlas_tab = st.tabs(
+    apercu, a1, a3, a4, carte = st.tabs(
         [
             "Apercu",
             "A1 -- Concentration",
             "A3 -- Prix ombres",
-            "A5 -- RAM & AMR",
             "A4 -- Determinants",
             "Graphe de zones",
-            "Atlas",
         ]
     )
     with apercu:
@@ -459,14 +323,10 @@ def main() -> None:
         _safe_tab(_tab_a1, cfg)
     with a3:
         _safe_tab(_tab_a3, cfg)
-    with a5:
-        _safe_tab(_tab_a5, cfg)
     with a4:
         _safe_tab(_tab_a4, cfg)
     with carte:
         _safe_tab(_tab_carte, cfg)
-    with atlas_tab:
-        _safe_tab(_tab_atlas, cfg)
 
 
 if __name__ == "__main__":

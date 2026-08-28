@@ -61,8 +61,11 @@ def test_safe_tab_isole_une_exception():
     (final_domain devenu volumineux) faisait tomber TOUTE la page, Carte
     comprise, parce que Streamlit execute le corps de tous les onglets a
     chaque rechargement -- ``st.tabs`` ne fait que les masquer en CSS, pas
-    sauter leur execution. ``_safe_tab`` doit avaler n'importe quelle
-    exception d'un onglet sans jamais la laisser remonter."""
+    sauter leur execution.
+
+    L'onglet A5 a depuis ete retire, mais le filet reste indispensable : la
+    cause n'etait pas cet onglet-la, c'est la semantique de ``st.tabs``.
+    N'importe quel onglet futur peut se trouver dans le meme cas."""
     from fbpilot.dashboard.app import _safe_tab
 
     def _boom(cfg):

@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 
@@ -330,11 +331,47 @@ def ingest(
     return manifest
 
 
-def load_raw(cfg: Config, dataset: str, month: str | None = None) -> pd.DataFrame:
-    """Relit la couche brute d'un dataset (tout ou un mois donne)."""
+def load_raw(
+    cfg: Config,
+    dataset: str,
+    month: str | None = None,
+    columns: list[str] | None = None,
+    derniers_jours: int | None = None,
+) -> pd.DataFrame:
+    """Relit la couche brute d'un dataset (tout ou un mois donne).
+
+    ``derniers_jours`` ne garde que les N dernieres journees du perimetre
+    retenu. Combine a ``columns``, c'est ce qui rend `final_domain` consultable
+    depuis un tableau de bord sur une machine ordinaire.
+
+    ``columns`` restreint la lecture, et ce n'est pas un detail sur les gros
+    datasets : un mois de ``final_domain`` occupe 9,3 Go en memoire avec ses
+    70 colonnes, contre une fraction de cela avec la dizaine reellement lue
+    par les analyses. Parquet etant colonnaire, les colonnes ecartees ne sont
+    meme pas decompressees.
+
+    Les colonnes demandees mais absentes d'un fichier sont ignorees plutot que
+    de lever : le schema de ``final_domain`` a change en cours de collecte, et
+    une lecture qui exige une colonne absente d'un seul fichier echouerait sur
+    toute la periode.
+    """
     base = cfg.raw_dir / dataset
     pattern = f"month={month}/*.parquet" if month else "month=*/*.parquet"
     files = sorted(base.glob(pattern))
     if not files:
         raise FileNotFoundError(f"Aucun fichier sous {base / pattern}")
-    return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+    if derniers_jours:
+        # Un fichier = une journee : les N derniers suffisent a une statistique
+        # agregee, et evitent de tenir un mois entier en memoire. Sur
+        # `final_domain`, un mois represente 9,4 millions de lignes contre
+        # 2,2 pour une semaine.
+        files = files[-derniers_jours:]
+
+    morceaux = []
+    for f in files:
+        cols = None
+        if columns is not None:
+            presentes = set(pq.ParquetFile(f).schema_arrow.names)
+            cols = [c for c in columns if c in presentes] or None
+        morceaux.append(pd.read_parquet(f, columns=cols))
+    return pd.concat(morceaux, ignore_index=True)

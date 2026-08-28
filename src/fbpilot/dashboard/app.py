@@ -49,7 +49,7 @@ from fbpilot.analysis.value import (
     summarize_period,
 )
 from fbpilot.config import Config, load_config
-from fbpilot.dashboard import geo
+from fbpilot.dashboard import atlas, geo
 from fbpilot.dashboard.data import (
     data_version,
     dataset_version,
@@ -303,6 +303,99 @@ def _tab_carte(cfg: Config) -> None:
     st.plotly_chart(fig, width="stretch")
 
 
+# -- Atlas : carte a un instant, avec couches ------------------------------
+
+
+@st.cache_data(show_spinner=False)
+def _atlas_jours(_cfg: Config, version: str) -> list:
+    """Journees pour lesquelles la meteo existe.
+
+    ``version`` n'est pas utilise dans le corps : il n'est la que pour ENTRER
+    dans la cle de cache. Sans lui, l'ajout d'une journee de meteo resterait
+    invisible jusqu'au redemarrage de l'application.
+    """
+    return atlas.jours_meteo(_cfg)
+
+
+@st.cache_data(show_spinner="Construction de la carte...")
+def _atlas_figure(_cfg: Config, jour, heure, couche, cnec, actifs, version: str):
+    return atlas.figure_atlas(_cfg, jour, heure, couche, cnec, actifs)
+
+
+def _tab_atlas(cfg: Config) -> None:
+    st.caption(
+        "Carte a un instant. Le fond continu porte une grandeur au choix ; les "
+        "CNEC se superposent en segments, epaisseur et couleur selon leur prix "
+        "ombre. Aucune tuile n'est appelee : la carte fonctionne hors ligne."
+    )
+
+    version = data_version(cfg)
+    jours = _atlas_jours(cfg, version)
+    if not jours:
+        st.info(
+            "Aucune journee de meteo en cache. Lancez par exemple : "
+            "`python get_data/run_renouvelable.py --start 2025-06-01 "
+            "--end 2025-06-01 --etape meteo`"
+        )
+        return
+
+    gauche, droite = st.columns([3, 1])
+    with droite:
+        st.markdown("**Couches**")
+        libelles = {c: COUCHE["libelle"] for c, COUCHE in atlas.COUCHES.items()}
+        couche = st.radio(
+            "Fond continu",
+            options=[None, *libelles],
+            format_func=lambda c: "Aucun" if c is None else libelles[c],
+            index=3,  # production solaire par defaut
+        )
+        st.divider()
+        montrer_cnec = st.checkbox("Afficher les CNEC", value=True)
+        actifs = st.checkbox(
+            "Actifs uniquement", value=True, disabled=not montrer_cnec,
+            help="Prix ombre strictement positif : le CNEC a effectivement "
+                 "contraint le marche a cette heure.",
+        )
+
+    with gauche:
+        # Les commandes de temps sont SOUS la carte : c'est la carte qu'on
+        # regarde en deplacant le curseur, pas l'inverse. Streamlit rend dans
+        # l'ordre du code, on reserve donc l'emplacement avant de lire l'heure.
+        emplacement = st.empty()
+        c1, c2 = st.columns([2, 3])
+        with c1:
+            jour = st.select_slider(
+                "Date", options=jours, value=jours[len(jours) // 2],
+                format_func=lambda d: f"{d:%d/%m/%Y}",
+            ) if len(jours) > 1 else jours[0]
+            if len(jours) == 1:
+                st.caption(f"Une seule journee disponible : {jours[0]:%d/%m/%Y}")
+        with c2:
+            heure = st.slider("Heure (UTC)", 0, 23, 12, format="%d h")
+
+    fig, notes = _atlas_figure(cfg, jour, heure, couche, montrer_cnec, actifs, version)
+    emplacement.plotly_chart(fig, width="stretch")
+
+    bornes = atlas.jours_cnec(cfg)
+    messages = []
+    if "cnec_n" in notes:
+        messages.append(notes.pop("cnec_n"))
+    for cle, note in notes.items():
+        messages.append(f"{cle} : {note}")
+    if messages:
+        st.caption(" · ".join(messages))
+    st.caption(
+        f"Meteo disponible : {len(jours)} journee(s), de {min(jours):%d/%m/%Y} a "
+        f"{max(jours):%d/%m/%Y}."
+        + (f" CNEC : de {bornes[0]:%d/%m/%Y} a {bornes[1]:%d/%m/%Y}." if bornes else "")
+    )
+    st.caption(
+        "Parc : (c) contributeurs OpenStreetMap (ODbL) et MaStR · "
+        "Meteo : Open-Meteo/ERA5 · Realise : ENTSO-E · "
+        "Fond : Natural Earth (domaine public)"
+    )
+
+
 # -- page -----------------------------------------------------------------
 
 
@@ -335,14 +428,15 @@ def main() -> None:
 
     _refresh_panel(cfg)
 
-    apercu, a1, a3, a5, a4, carte = st.tabs(
+    apercu, a1, a3, a5, a4, carte, atlas_tab = st.tabs(
         [
             "Apercu",
             "A1 -- Concentration",
             "A3 -- Prix ombres",
             "A5 -- RAM & AMR",
             "A4 -- Determinants",
-            "Carte",
+            "Graphe de zones",
+            "Atlas",
         ]
     )
     with apercu:
@@ -357,6 +451,8 @@ def main() -> None:
         _safe_tab(_tab_a4, cfg)
     with carte:
         _safe_tab(_tab_carte, cfg)
+    with atlas_tab:
+        _safe_tab(_tab_atlas, cfg)
 
 
 if __name__ == "__main__":

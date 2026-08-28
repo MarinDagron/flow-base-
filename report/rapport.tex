@@ -1,0 +1,318 @@
+% ---------------------------------------------------------------------------
+% Rapport de projet — anatomie du domaine flow-based, Core CCR
+% Compilation : latexmk -xelatex rapport.tex   (XeLaTeX obligatoire)
+% ---------------------------------------------------------------------------
+\documentclass[11pt,a4paper]{article}
+\usepackage[french]{babel}
+\usepackage{fbstyle}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=fbteal,urlcolor=fbteal,
+  pdftitle={Les donnees du projet flow-based Core CCR}}
+
+\setfbRunningTitle{Anatomie du domaine flow-based — Core CCR}
+
+\begin{document}
+
+\fbcover
+  {Les données\\du projet}
+  {Ce que publient JAO et ENTSO-E, ce que nous en tirons,\\et à quelles conditions les deux se recoupent}
+  {Rapport de projet — anatomie du domaine flow-based dans la région Core\\
+   Partie I : sources, définitions et périmètre des données}
+  {Sources JAO Publication Tool et ENTSO-E Transparency Platform\\
+   Chiffres de volumétrie observés sur la collecte du projet}
+
+% ===========================================================================
+\fbpart{1}{Partie I}{Les données}
+  {Deux sources publiques, une clé de jointure unique : ce que chacune décrit,
+   ce que nous lui demandons, et les conditions à respecter pour que les deux
+   se recoupent sans erreur.}
+
+Le projet repose entièrement sur des données publiques, et sur deux sources
+seulement. Cette économie de moyens n'est pas une contrainte subie : elle
+découle de la question posée. Nous cherchons à savoir \emph{quels éléments du
+réseau contraignent effectivement le marché journalier européen, à quelle
+fréquence et pour quelle valeur}. Cette question a un versant réseau — quelles
+contraintes existent, à quel niveau elles bornent le domaine — et un versant
+marché — quels prix en résultent, quels volumes s'échangent. Une source couvre
+chacun des deux versants.
+
+\begin{fbnote}{Le principe directeur}
+JAO décrit \textbf{ce que le réseau autorise}, ENTSO-E décrit \textbf{ce que le
+marché en a fait}. Aucune des deux ne suffit seule : le prix ombre d'un CNEC
+publié par JAO ne prend son sens qu'en regard de l'écart de prix zonal publié
+par ENTSO-E, et réciproquement un décrochage de prix ne s'explique qu'en
+identifiant la contrainte qui l'a produit. Tout le travail de préparation
+consiste donc à rendre ces deux sources joignables.
+\end{fbnote}
+
+% ---------------------------------------------------------------------------
+\section{JAO — le versant réseau}
+
+Le \emph{Publication Tool} de JAO (\textit{Joint Allocation Office}) publie
+quotidiennement les paramètres du calcul de capacité flow-based, région par
+région et horizon par horizon. Nous n'interrogeons que la base \textbf{Core
+journalier}, qui couvre les treize pays d'Europe centrale et occidentale à
+l'horizon day-ahead. L'accès est libre, sans authentification, par une API REST
+interrogée via la bibliothèque Python \texttt{jao-py}.
+
+Six jeux de données y sont collectés. Ils ne se ressemblent pas : deux sont
+structurés \emph{par contrainte}, quatre sont structurés \emph{par zone}. Cette
+distinction, discrète dans la documentation, gouverne tout le traitement en
+aval et nous y revenons au § 1.3.
+
+\vspace{2mm}
+\noindent
+\begin{xltabular}{\linewidth}{L{2.5cm} L{2.9cm} Y}
+\toprule
+\fbheadrow
+\fbheadcell{Jeu de données} & \fbheadcell{Endpoint} & \fbheadcell{Ce qu'il contient et à quoi il nous sert} \\
+\midrule
+\endhead
+\fblabel{shadow\_prices} & \texttt{shadowPrices} &
+Les contraintes \textbf{effectivement saturées} lors du couplage, avec leur
+prix ombre en €/MWh. C'est le cœur du projet : chaque ligne est une
+contrainte qui a réellement borné le marché sur un pas de temps donné.
+Fournit directement la fréquence d'activation et la valeur marginale. \\
+\rowcolor{fbrowalt}
+\fblabel{final\_domain} & \texttt{finalComputation} &
+Le domaine complet retenu pour le couplage : \textbf{tous} les CNEC, leur
+matrice PTDF et la décomposition intégrale du RAM ($F_{max}$, $F_{ref}$, FRM,
+FAV, AMR). Sert à mesurer la part réglementaire de la marge offerte au marché,
+et à replacer les contraintes actives dans l'ensemble dont elles sont issues. \\
+\fblabel{net\_positions} & \texttt{netPos} &
+Position nette réalisée de chaque zone, une valeur par zone et par pas de
+temps. Donne le point effectivement choisi par l'algorithme à l'intérieur du
+domaine. \\
+\rowcolor{fbrowalt}
+\fblabel{maxbex} & \texttt{maxExchanges} &
+Échanges bilatéraux maximaux par frontière orientée — une projection du domaine
+sur un axe. Utile comme repère de lecture, à manier avec la précaution du
+§ 1.4. \\
+\fblabel{minmax\_np} & \texttt{maxNetPositions} &
+Bornes inférieure et supérieure de la position nette de chaque zone. Seconde
+famille de projections du domaine. \\
+\rowcolor{fbrowalt}
+\fblabel{lta} & \texttt{lta} &
+Domaine des droits de transport long terme déjà alloués. Permet de vérifier la
+contrainte d'inclusion des LTA, c'est-à-dire la trace que les enchères passées
+laissent dans le domaine journalier. \\
+\bottomrule
+\end{xltabular}
+\fbcaption{Tableau 1 — Les six jeux de données JAO collectés. Les deux premiers
+sont structurés par contrainte (une ligne par CNEC et par pas de temps), les
+quatre suivants par zone (une ligne par pas de temps, une colonne par zone ou
+par frontière).}
+
+\subsection{Le couple \textit{presolved} / actif}
+
+Une même notion porte deux sens dans ces données, et les confondre invaliderait
+toute mesure de concentration. Un CNEC est dit \textbf{\textit{presolved}}
+lorsqu'il borne effectivement le domaine, c'est-à-dire qu'il n'est pas
+redondant au regard des autres inégalités. Il est dit \textbf{actif} lorsqu'il
+est saturé à la solution retenue ce jour-là — auquel cas son prix ombre est
+strictement positif et fixe l'écart de prix entre zones.
+
+L'écart entre les deux est considérable, et il se lit directement dans nos
+données. Sur la journée du 1\textsuperscript{er} mai 2025, \texttt{final\_domain}
+compte 301\,093 lignes, dont seulement \textbf{2\,791 marquées
+\textit{presolved}}, soit 0,9\,\%. Le même jour, \texttt{shadow\_prices} ne
+retourne que 51 lignes, réparties sur 19 des 24 pas de temps. Autrement dit :
+l'immense majorité des enregistrements publiés décrivent des contraintes qui
+n'ont borné ni le domaine ni le marché. Filtrer explicitement, et documenter le
+filtre retenu, n'est donc pas une précaution de style mais une condition de
+validité.
+
+% ---------------------------------------------------------------------------
+\section{ENTSO-E — le versant marché}
+
+La \emph{Transparency Platform} d'ENTSO-E publie les données de marché et
+d'exploitation de l'ensemble du système électrique européen. L'accès requiert
+un jeton personnel, obtenu gratuitement sur demande ; nous l'interrogeons par
+la bibliothèque \texttt{entsoe-py}.
+
+Contrairement à JAO, qui publie pour une région entière, ENTSO-E s'interroge
+\textbf{zone par zone}. Nous retenons le sous-ensemble ouest de la région
+Core — \texttt{DE\_LU}, \texttt{FR}, \texttt{BE}, \texttt{NL} et \texttt{AT} —
+qui concentre les zones à plus fort PTDF sur les contraintes dominantes, et
+quatre indicateurs par zone.
+
+\vspace{2mm}
+\noindent
+\begin{xltabular}{\linewidth}{L{2.9cm} L{1.9cm} Y}
+\toprule
+\fbheadrow
+\fbheadcell{Indicateur} & \fbheadcell{Granularité} & \fbheadcell{Définition et usage dans le projet} \\
+\midrule
+\endhead
+\fblabel{prices} & horaire &
+Prix journalier de la zone, en €/MWh, issu du couplage SDAC. C'est la
+grandeur que les contraintes réseau expliquent : l'écart de prix entre deux
+zones voisines est le signal direct d'une congestion. \\
+\rowcolor{fbrowalt}
+\fblabel{load} & 15 minutes &
+Consommation réalisée de la zone, en MW. Variable de cadrage : une contrainte
+se sature d'autant plus facilement que le système est sollicité. \\
+\fblabel{generation} & 15 minutes &
+Production réalisée, ventilée par filière — nucléaire, gaz, éolien terrestre et
+maritime, solaire, hydraulique, etc. C'est de là que viendront les variables
+explicatives de l'analyse des déterminants : la production éolienne et solaire
+d'une zone à fort PTDF est l'hypothèse première pour expliquer l'activation
+d'un CNEC. \\
+\rowcolor{fbrowalt}
+\fblabel{crossborder} & horaire &
+Flux physiques exportés par la zone vers chacune de ses voisines, en MW. Donne
+le sens et l'ampleur réels de l'échange, à confronter au signe de l'écart de
+prix. \\
+\bottomrule
+\end{xltabular}
+\fbcaption{Tableau 2 — Les quatre indicateurs ENTSO-E collectés, pour chacune
+des cinq zones retenues. La granularité indiquée est celle effectivement
+observée sur la période collectée ; elle n'est pas uniforme, voir § 1.4.}
+
+% ---------------------------------------------------------------------------
+\section{Deux formes de données, deux traitements}
+
+Les jeux de données collectés ne partagent pas la même structure, et le
+traitement doit en tenir compte explicitement. Deux familles coexistent.
+
+Les jeux \textbf{structurés par contrainte} — \texttt{shadow\_prices} et
+\texttt{final\_domain} — comportent une ligne par CNEC et par pas de temps,
+avec des colonnes descriptives : nom de l'ouvrage, aléa considéré, gestionnaire
+de réseau, direction, puis les grandeurs physiques et la matrice PTDF. Ils
+subissent la normalisation complète : harmonisation des noms de colonnes,
+dérivation des colonnes de temps, et construction des clés d'identité décrites
+au § 1.4.
+
+Les jeux \textbf{structurés par zone} — \texttt{net\_positions},
+\texttt{maxbex}, \texttt{minmax\_np}, \texttt{lta} — comportent une seule ligne
+par pas de temps, et une colonne par zone ou par frontière : \texttt{ALBE},
+\texttt{AT}, \texttt{DE\_LU} pour les positions nettes, \texttt{AT>BE} pour les
+échanges bilatéraux, \texttt{border\_AT\_CZ} pour les droits long terme. Ici,
+\textbf{les noms de colonnes sont eux-mêmes la donnée}. Ils ne subissent donc
+que l'ajout des colonnes de temps, sans aucun renommage.
+
+\begin{fbwarn}{Une erreur rencontrée en construisant le pipeline}
+Appliquer la normalisation complète aux jeux structurés par zone les détruit
+silencieusement : la conversion des noms de colonnes en \textit{snake\_case}
+transforme le code de zone \texttt{ALBE} en \texttt{a\_l\_b\_e}, puis la
+construction de la clé de contrainte échoue faute de colonnes descriptives. Le
+traitement est désormais aiguillé explicitement selon la forme du jeu de
+données, et cette distinction est couverte par des tests.
+\end{fbwarn}
+
+% ---------------------------------------------------------------------------
+\section{Conventions et précautions de lecture}
+
+La jointure des deux sources n'est correcte qu'à condition de respecter un
+petit nombre de conventions. Chacune de celles qui suivent correspond à une
+difficulté effectivement rencontrée.
+
+\subsubsection{Le temps : une seule clé de jointure}
+
+JAO raisonne en heure d'Europe centrale, ENTSO-E en temps universel. Le projet
+adopte donc une convention unique : \texttt{mtu\_utc}, horodatage en UTC, est
+la \textbf{seule} clé de jointure temporelle admise ; la conversion se fait une
+fois pour toutes à l'ingestion. Une seconde colonne, \texttt{business\_day},
+désigne la journée de livraison au sens du marché et ne sert qu'au regroupement.
+
+Le changement d'heure impose une vigilance particulière : une journée de marché
+compte 23, 24 ou 25 heures. Deux week-ends de bascule sont délibérément inclus
+dans le périmètre collecté, précisément pour éprouver le traitement sur ces cas
+plutôt que de les découvrir en cours d'analyse.
+
+\subsubsection{L'identité des ouvrages}
+
+Il n'existe pas d'identifiant stable pour les CNEC. Un même ouvrage apparaît
+sous des libellés variables, dans deux directions, et décliné par aléa. Le
+projet construit donc deux identifiants complémentaires : une clé textuelle
+normalisée sur le triplet (ouvrage, aléa, direction), et une signature fondée
+sur le vecteur de PTDF arrondi, qui identifie l'ouvrage par sa \emph{physique}
+plutôt que par son nom. Les divergences entre les deux ne sont pas un défaut du
+traitement : elles mesurent l'ampleur du problème d'identité dans les données
+publiées, et constituent à ce titre un résultat à part entière.
+
+\subsubsection{Ruptures de schéma}
+
+Trois ruptures affectent toute série temporelle longue et doivent être traitées
+explicitement — soit en bornant la période d'étude, soit en documentant le
+changement.
+
+\vspace{2mm}
+\noindent
+\begin{xltabular}{\linewidth}{L{3.2cm} Y}
+\toprule
+\fbheadrow
+\fbheadcell{Rupture} & \fbheadcell{Effet sur les données} \\
+\midrule
+\endhead
+\fblabel{1\textsuperscript{er} octobre 2025} &
+Passage du pas horaire au pas de 15 minutes sur le journalier : le nombre
+d'enregistrements quotidiens quadruple. \\
+\rowcolor{fbrowalt}
+\fblabel{11 juin 2026} &
+Mise en service du couplage hybride avancé en Core : des colonnes de hub
+virtuel s'ajoutent à la matrice PTDF, qui change donc de dimension. \\
+\fblabel{Granularité ENTSO-E} &
+Elle n'est pas uniforme d'un indicateur à l'autre ni d'une zone à l'autre. Sur
+la période collectée, les prix sont horaires quand la charge et la production
+sont déjà au quart d'heure. \\
+\bottomrule
+\end{xltabular}
+\fbcaption{Tableau 3 — Les trois ruptures de schéma à anticiper. Les hubs
+virtuels sont déjà présents dans nos données : la matrice PTDF de mai 2025
+compte 24 colonnes, dont plusieurs correspondent à des liaisons à courant
+continu et non à des zones de dépôt.}
+
+\begin{fbwarn}{Les projections du domaine ne s'additionnent pas}
+Les valeurs de \texttt{maxbex} et \texttt{minmax\_np} sont des projections d'un
+domaine multidimensionnel sur un axe. Une « capacité maximale entre FR et DE »
+n'est atteignable que si tous les autres échanges sont nuls. Elles servent de
+repère de lecture, jamais de capacité disponible, et les sommer n'aurait aucun
+sens.
+\end{fbwarn}
+
+% ---------------------------------------------------------------------------
+\section{Volumétrie observée}
+
+Les ordres de grandeur ci-dessous sont mesurés sur la collecte du projet et non
+estimés. Ils justifient à eux seuls l'architecture retenue pour le pipeline,
+décrite en partie~II.
+
+\vspace{2mm}
+\noindent
+\begin{xltabular}{\linewidth}{L{3.0cm} L{2.4cm} L{2.4cm} Y}
+\toprule
+\fbheadrow
+\fbheadcell{Jeu de données} & \fbheadcell{Lignes / jour} & \fbheadcell{Lignes / pas de temps} & \fbheadcell{Lecture} \\
+\midrule
+\endhead
+\fblabel{final\_domain} & \textasciitilde{}300\,000 & \textasciitilde{}12\,500 &
+Le domaine complet. Un seul jour représente 1,5\,Go en mémoire au traitement. \\
+\rowcolor{fbrowalt}
+\fblabel{shadow\_prices} & 86 en moyenne & 2 à 3 &
+Seules les contraintes actives. Volume dérisoire au regard de sa valeur
+analytique. \\
+\fblabel{net\_positions} & 24 & 1 &
+Une ligne par pas de temps, comme les autres jeux structurés par zone. \\
+\rowcolor{fbrowalt}
+\fblabel{ENTSO-E, prix} & 24 & 1 & Horaire sur la période collectée. \\
+\fblabel{ENTSO-E, charge et production} & 96 & 1 & Déjà au pas de 15 minutes. \\
+\bottomrule
+\end{xltabular}
+\fbcaption{Tableau 4 — Volumétrie mesurée sur les journées collectées. Le
+rapport entre \texttt{final\_domain} et \texttt{shadow\_prices} est de l'ordre
+de 3\,500 pour 1, alors que le second répond directement à la question
+principale du projet.}
+
+\begin{fbnote}{Ce que cette disproportion implique}
+Le déséquilibre entre les deux jeux structurés par contrainte gouverne l'ordre
+de travail. \texttt{shadow\_prices} suffit à établir la fréquence d'activation
+et la valeur des contraintes pour un coût négligeable, et peut donc couvrir une
+période longue. \texttt{final\_domain} est un ordre de grandeur plus lourd et
+n'est nécessaire qu'aux analyses qui exigent la décomposition du RAM ou la
+matrice PTDF complète. La collecte est donc conduite par lots temporels, chaque
+lot étant traité avant de passer au suivant, de sorte que la mémoire consommée
+ne dépende jamais de la longueur totale de la période étudiée.
+\end{fbnote}
+
+\end{document}

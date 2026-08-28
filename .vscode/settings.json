@@ -1,0 +1,56 @@
+{
+  // Interpreteur : celui cree par `uv sync`. Sous Windows, VS Code resout
+  // automatiquement vers .venv\Scripts\python.exe.
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+
+  // Tests : pytest lit deja sa config depuis pyproject.toml (testpaths,
+  // pythonpath). L'explorateur de tests de VS Code fonctionne sans reglage
+  // supplementaire.
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  "python.testing.pytestArgs": ["tests"],
+
+  // Ruff comme formateur et linter unique, coherent avec la CI.
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": {
+      "source.organizeImports.ruff": "explicit",
+      "source.fixAll.ruff": "explicit"
+    }
+  },
+  "ruff.importStrategy": "fromEnvironment",
+
+  // On masque les caches, PAS les donnees : data/raw et data/processed
+  // doivent rester visibles dans l'explorateur, sinon on ne voit pas les
+  // Parquet que l'on vient de produire et on croit que rien n'a ete ecrit.
+  // Le ralentissement de VS Code pendant l'ingestion vient du *file watcher*
+  // (voir files.watcherExclude plus bas), pas de l'affichage : l'explorateur
+  // ne lit le contenu d'un dossier que lorsqu'on le deplie.
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/.pytest_cache": true,
+    "**/.ruff_cache": true,
+    "**/*.egg-info": true
+  },
+  // Meme raison : ne pas indexer les donnees dans la recherche.
+  "search.exclude": {
+    // "data/**": true,
+    "reports/**/figures/**": true,
+    "uv.lock": true,
+    ".venv/**": true
+  },
+  // Et ne pas surveiller ces dossiers : c'est ce qui fait ramer VS Code quand
+  // l'ingestion tourne et ecrit des centaines de fichiers.
+  "files.watcherExclude": {
+    "**/.venv/**": true,
+    "**/data/**": true
+  },
+
+  "python.analysis.extraPaths": ["${workspaceFolder}/src"],
+  "python.analysis.typeCheckingMode": "basic",
+  "editor.rulers": [100],
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true,
+  "notebook.output.textLineLimit": 60
+}

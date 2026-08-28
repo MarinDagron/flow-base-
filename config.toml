@@ -1,0 +1,93 @@
+# ---------------------------------------------------------------------------
+# Configuration du pilote — projet C : anatomie du domaine flow-based Core CCR
+# ---------------------------------------------------------------------------
+# Tout parametre de perimetre vit ici et nulle part ailleurs.
+# Regle : si une valeur apparait en dur dans le code, c'est un bug.
+
+[project]
+region = "core"          # core | core_id | nordic | italynorth
+horizon = "day_ahead"
+
+[pilot]
+# Mois pilote. Choisi volontairement AVANT le passage au pas de 15 minutes
+# (1er octobre 2025) et AVANT l'AHC Core (11 juin 2026) : schema stable,
+# granularite horaire, aucune rupture a gerer pour un premier tour.
+start = "2025-05-01"
+end   = "2025-05-31"
+
+# Sondes deliberees : deux week-ends de changement d'heure.
+# - mars 2025  : journee a 23 h, granularite horaire
+# - octobre 2025 : journee a 25 h ET granularite 15 minutes
+# On les recupere des le pilote pour rencontrer les deux pieges tout de suite,
+# pendant qu'on a encore le temps de reecrire le pipeline.
+probes = [
+    "2025-03-29", "2025-03-30", "2025-03-31",
+    "2025-10-25", "2025-10-26", "2025-10-27",
+]
+
+[sources]
+# Le domaine final peut venir de deux endroits, avec des schemas DIFFERENTS :
+#   - "api"    : publicationtool.jao.eu, une requete par MTU, paginee.
+#                Renvoie le JSON brut complet, TOUTES les contingences.
+#   - "mirror" : mirror.flowbased.eu, un CSV zippe par journee entiere.
+#                Beaucoup plus rapide, mais deja aplati par l'export JAO.
+# "mirror_then_api" essaie le miroir puis retombe sur l'API en cas d'echec.
+domain_source = "mirror_then_api"
+
+# Endpoints "journee entiere", peu couteux : on les prend systematiquement.
+fetch_shadow_prices = true     # contraintes actives + prix ombres  <- coeur du projet C
+fetch_net_positions = true
+fetch_maxbex        = true
+fetch_minmax_np     = true
+fetch_lta           = true
+
+[fetch]
+max_retries = 4
+backoff_seconds = 5.0
+# jao-py dort 60 s sur un HTTP 429 puis reessaie une fois. On lui laisse la main.
+rate_limit_handler_seconds = 60
+# Pause entre deux journees, en mode SEQUENTIEL uniquement (max_workers = 1).
+# En parallele, c'est le nombre de workers qui borne le debit.
+sleep_between_days = 1.0
+
+# Requetes menees de front. Le travail est en attente reseau, pas en calcul :
+# le parallelisme paie beaucoup ici. Chaque worker a son propre client HTTP
+# (les Session de jao-py et entsoe-py ne sont pas thread-safe) et le manifeste
+# est verrouille en ecriture.
+#
+# 6 est un compromis delibere : assez pour diviser la duree par ~5, assez
+# modeste pour rester correct avec deux services publics gratuits et ne pas
+# declencher de limitation de debit. Mettre 1 pour revenir au sequentiel.
+# Note : final_domain reste sequentiel quoi qu'il arrive -- il porte deja son
+# propre parallelisme (multiprocessing dans jao-py).
+max_workers = 6
+
+[storage]
+raw_dir       = "data/raw"
+interim_dir   = "data/interim"
+processed_dir = "data/processed"
+manifest_path = "data/raw/_manifest.jsonl"
+
+[time]
+# Convention du projet, a ne jamais transgresser :
+#   - "mtu_utc"     : instant canonique, UTC. C'est la cle de jointure.
+#   - "business_day": journee de livraison au sens marche, en Europe/Amsterdam.
+# JAO et les bourses raisonnent en heure d'Europe centrale, ENTSO-E en UTC.
+# On convertit UNE fois, a l'ingestion, et on ne rediscute plus.
+market_tz = "Europe/Amsterdam"
+
+[entsoe]
+# Etape 2 du README ("Suite") : jointures externes pour l'analyse A4
+# (determinants). Necessite ENTSOE_API_KEY dans .env (jeton personnel gratuit).
+enabled = true
+
+# Codes attendus par entsoe-py (entsoe.mappings.Area). Sous-ensemble CWE de la
+# region Core -- les zones a plus fort PTDF sur les CNEC dominants identifies
+# a l'etape 1. Extensible a PL, CZ, HU, RO, SI, SK, HR pour couvrir tout Core
+# CCR, au prix de davantage de requetes (une par jour x zone x indicateur).
+zones = ["DE_LU", "FR", "BE", "NL", "AT"]
+
+fetch_day_ahead_prices  = true  # query_day_ahead_prices -- prix zonaux
+fetch_load              = true  # query_load             -- charge realisee
+fetch_generation        = true  # query_generation       -- production par filiere (eolien, solaire, ...)
+fetch_crossborder_flows = true  # query_physical_crossborder_allborders -- exports vers chaque frontiere (graphe de zones)

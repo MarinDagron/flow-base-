@@ -1,0 +1,56 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      // Point d'entree principal. Changez "args" selon la commande voulue :
+      //   ["plan"] | ["fetch", "--days", "2025-05-14", "--datasets", "shadow_prices"]
+      //   ["profile"] | ["analyze"] | ["status"]
+      "name": "fbpilot : plan",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "fbpilot.cli",
+      "args": ["plan"],
+      "cwd": "${workspaceFolder}",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "justMyCode": false,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "fbpilot : fetch une journee",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "fbpilot.cli",
+      // subProcess est indispensable ici : jao-py parallelise sa pagination
+      // avec multiprocessing.Pool, et sans cette option le debogueur ne suit
+      // pas les processus enfants.
+      "subProcess": true,
+      "args": ["fetch", "--days", "2025-05-14", "--datasets", "shadow_prices", "--verbose"],
+      "cwd": "${workspaceFolder}",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "justMyCode": false,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "fbpilot : analyze",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "fbpilot.cli",
+      "args": ["analyze"],
+      "cwd": "${workspaceFolder}",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "justMyCode": false,
+      "console": "integratedTerminal"
+    },
+    {
+      // Ne touche pas au reseau : ideal pour deboguer la normalisation ou les
+      // analyses sans dependre de la disponibilite de JAO.
+      "name": "Demo analyse hors reseau",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/demo_analysis_offline.py",
+      "cwd": "${workspaceFolder}",
+      "justMyCode": false,
+      "console": "integratedTerminal"
+    }
+  ]
+}

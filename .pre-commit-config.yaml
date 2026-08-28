@@ -1,0 +1,20 @@
+# uv run pre-commit install   (une seule fois)
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.14.0
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-toml
+      - id: check-yaml
+      # Garde-fou : empeche de committer par accident un Parquet de donnees
+      # ou une figure lourde.
+      - id: check-added-large-files
+        args: [--maxkb=500]

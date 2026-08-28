@@ -1,0 +1,64 @@
+# ---------------------------------------------------------------------------
+# Donnees : jamais versionnees. Le pipeline doit pouvoir les regenerer.
+# ---------------------------------------------------------------------------
+# Note : "data/*" et non "data/" — git ne peut pas re-inclure un fichier dont
+# le dossier parent est exclu. Avec "data/" seul, le .gitkeep serait perdu et
+# l'arborescence ne survivrait pas a un clone.
+data/*
+!data/.gitkeep
+
+# ---------------------------------------------------------------------------
+# Rapports : distinguer ce qui est GENERE de ce qui est ECRIT A LA MAIN.
+#
+# Piege : 01_dictionnaire_donnees.md est genere PUIS annote a la main. Une fois
+# annote, il n'est plus regenerable — c'est une source, pas une sortie. Il DOIT
+# etre versionne, sinon le travail d'annotation est perdu au premier `profile`.
+# ---------------------------------------------------------------------------
+reports/**/figures/
+notebooks/figures/          # export du notebook, regenerable
+reports/_demo_synthetique/
+reports/02_analyses_pilote.md
+reports/00_smoke_test.md
+!reports/01_dictionnaire_donnees.md
+!reports/.gitkeep
+
+# ---------------------------------------------------------------------------
+# Environnement et caches
+# ---------------------------------------------------------------------------
+# VS Code : on versionne settings/extensions/launch (utiles a tout le monde et
+# ils garantissent que chacun travaille avec la meme config ruff et le meme
+# interpreteur), mais pas l'etat local de l'editeur.
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/launch.json
+
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.env
+.DS_Store
+
+# Streamlit : config/cache locale, et surtout un eventuel secrets.toml si le
+# tableau de bord passe un jour par ce mecanisme plutot que par .env.
+.streamlit/
+
+# ---------------------------------------------------------------------------
+# LaTeX : les sorties de compilation se regenerent a partir du .tex et du .sty.
+# Le PDF, lui, EST versionne : c'est le livrable, et tout le monde n'a pas une
+# chaine XeLaTeX installee pour le reconstruire.
+# ---------------------------------------------------------------------------
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc
+*.bbl
+*.blg
+report/*.log
+report/c[0-9].log
+report/compile*.log

@@ -1,0 +1,190 @@
+% ---------------------------------------------------------------------------
+% fbstyle.sty — identite visuelle du rapport, calquee sur les cours
+% « Aux frontieres du marche » et « Le fonctionnement des marches de
+% l'electricite en Europe ».
+%
+% Compilation : XeLaTeX (requis — fontspec charge des polices systeme).
+%     latexmk -xelatex rapport.tex
+%
+% Polices : Georgia (serif, titres) et Segoe UI (sans, corps). Toutes deux
+% presentes par defaut sous Windows. Sous un autre systeme, remplacer les
+% deux \setfontfamily ci-dessous par une serif et une sans disponibles
+% (par exemple Charter / Source Sans Pro) — le reste du style est inchange.
+% ---------------------------------------------------------------------------
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{fbstyle}[2026/08/21 Identite visuelle rapport flow-based]
+
+\RequirePackage{fontspec}
+\RequirePackage[table,dvipsnames]{xcolor}
+\RequirePackage{tikz}
+\RequirePackage{tcolorbox}
+\RequirePackage{booktabs}
+\RequirePackage{tabularx}
+% xltabular = tabularx + longtable : indispensable ici, un tableau non
+% secable laisse sinon une page a moitie vide des qu'il ne tient pas dans
+% la hauteur restante.
+\RequirePackage{xltabular}
+\RequirePackage{array}
+\RequirePackage{titlesec}
+\RequirePackage{fancyhdr}
+\RequirePackage{geometry}
+\RequirePackage{enumitem}
+\RequirePackage{microtype}
+\tcbuselibrary{skins,breakable}
+
+% -- Palette ----------------------------------------------------------------
+\definecolor{fbnavy}{HTML}{173A52}      % bandeaux de partie, en-tetes de tableau
+\definecolor{fbnavydeep}{HTML}{12293A}  % couverture
+\definecolor{fbteal}{HTML}{17817B}      % accent principal, sous-titres
+\definecolor{fborange}{HTML}{E08A2B}    % accent secondaire, encadres de vigilance
+\definecolor{fbred}{HTML}{CF574C}       % alertes
+\definecolor{fbink}{HTML}{1A1A1A}       % texte courant
+\definecolor{fbmuted}{HTML}{5A6B75}     % legendes, texte secondaire
+\definecolor{fbrule}{HTML}{D5DEE3}      % filets
+\definecolor{fbrowalt}{HTML}{F2F6F8}    % lignes alternees des tableaux
+\definecolor{fbboxblue}{HTML}{EEF3F6}   % fond des encadres « cle de lecture »
+\definecolor{fbboxcream}{HTML}{FBF6EC}  % fond des encadres « vigilance »
+
+% -- Geometrie et polices ---------------------------------------------------
+\geometry{a4paper,top=2.6cm,bottom=2.4cm,left=2.5cm,right=2.5cm,headheight=15pt}
+
+\newcommand{\fbSerifName}{Georgia}
+\newcommand{\fbSansName}{Segoe UI}
+\setmainfont{\fbSansName}[Ligatures=TeX]
+\newfontfamily\fbserif{\fbSerifName}[Ligatures=TeX]
+\linespread{1.10}
+\color{fbink}
+
+% -- Titres -----------------------------------------------------------------
+% Numerotation calquee sur les cours : les sections portent le numero de la
+% partie (1.1, 1.2, ...), les niveaux inferieurs ne sont pas numerotes.
+% \fbpartnum est pose par \fbpart et doit correspondre au numero annonce dans
+% le bandeau, sans quoi les renvois « § 1.3 » du texte deviennent faux.
+\newcommand{\fbpartnum}{1}
+\renewcommand{\thesection}{\fbpartnum.\arabic{section}}
+\setcounter{secnumdepth}{1}
+
+% Bandeau de partie : bloc navy pleine largeur, surtitre + titre en blanc.
+% #1 numero de partie (chiffre arabe, sert aussi a numeroter les sections),
+% #2 surtitre affiche, #3 titre, #4 chapeau en italique.
+\newcommand{\fbpart}[4]{%
+  \clearpage
+  \renewcommand{\fbpartnum}{#1}%
+  \setcounter{section}{0}%
+  \begin{tcolorbox}[colback=fbnavy,colframe=fbnavy,boxrule=0pt,arc=0pt,
+      left=6mm,right=6mm,top=5mm,bottom=5mm,width=\linewidth]
+    {\fbserif\fontsize{8.5}{10}\selectfont\color{white!72}\MakeUppercase{#2}}\\[1.5mm]
+    {\fbserif\fontsize{20}{23}\selectfont\bfseries\color{white} #3}
+  \end{tcolorbox}
+  \vspace{2mm}
+  {\itshape\color{fbmuted} #4\par}
+  \vspace{4mm}
+}
+
+\titleformat{\section}{\fbserif\Large\bfseries\color{fbnavy}}{\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{6mm}{2.5mm}
+\titleformat{\subsection}{\fbserif\large\bfseries\color{fbteal}}{\thesubsection}{0.6em}{}
+\titlespacing*{\subsection}{0pt}{5mm}{2mm}
+\titleformat{\subsubsection}{\fbserif\normalsize\bfseries\color{fbnavy}}{}{0pt}{}
+\titlespacing*{\subsubsection}{0pt}{4mm}{1.5mm}
+
+% -- Pied de page -----------------------------------------------------------
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\renewcommand{\footrule}{\vspace*{-3mm}{\color{fbrule}\hrule height 0.4pt}\vspace*{2mm}}
+\fancyfoot[L]{\footnotesize\color{fbmuted}\fbRunningTitle}
+\fancyfoot[R]{\footnotesize\bfseries\color{fbnavy}\thepage}
+\newcommand{\fbRunningTitle}{}
+\newcommand{\setfbRunningTitle}[1]{\renewcommand{\fbRunningTitle}{#1}}
+
+% -- Encadres ---------------------------------------------------------------
+% Cle de lecture : fond bleute, filet gauche teal. Pour un point de methode.
+\newtcolorbox{fbnote}[1]{%
+  enhanced,breakable,colback=fbboxblue,colframe=fbboxblue,boxrule=0pt,arc=0pt,
+  borderline west={2.2pt}{0pt}{fbteal},
+  left=5mm,right=4mm,top=3.5mm,bottom=3.5mm,
+  title={\fbserif\bfseries\color{fbteal}#1},coltitle=fbteal,
+  fonttitle=\normalsize,attach title to upper={\par\vspace{1.5mm}}}
+
+% Vigilance : fond creme, filet gauche orange. Pour un piege a eviter.
+\newtcolorbox{fbwarn}[1]{%
+  enhanced,breakable,colback=fbboxcream,colframe=fbboxcream,boxrule=0pt,arc=0pt,
+  borderline west={2.2pt}{0pt}{fborange},
+  left=5mm,right=4mm,top=3.5mm,bottom=3.5mm,
+  title={\fbserif\bfseries\color{fborange}#1},coltitle=fborange,
+  fonttitle=\normalsize,attach title to upper={\par\vspace{1.5mm}}}
+
+% -- Tableaux ---------------------------------------------------------------
+% En-tete navy, texte blanc. ATTENTION : \fbheadcell ne pose QUE la couleur du
+% texte. Sans \fbheadrow en tete de ligne, l'en-tete est blanc sur blanc, donc
+% invisible — erreur commise puis corrigee ici.
+\newcommand{\fbheadrow}{\rowcolor{fbnavy}}
+\newcommand{\fbheadcell}[1]{\color{white}\bfseries\footnotesize #1}
+% Premiere colonne : libelle en teal, comme dans les cours.
+\newcommand{\fblabel}[1]{\color{fbteal}\bfseries #1}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash\footnotesize}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash\footnotesize}X}
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{5pt}
+
+% Legende de tableau ou de figure, en italique teal comme dans les cours.
+% linespread ramene a 1 : l'interligne du corps est trop aere pour une legende.
+\newcommand{\fbcaption}[1]{%
+  \vspace{1.5mm}{\linespread{1.0}\footnotesize\itshape\color{fbteal}#1\par}\vspace{3mm}}
+
+% -- Couverture -------------------------------------------------------------
+% Reprend la couverture des cours : fond navy pleine page, bandes orange et
+% teal en haut, titre serif blanc, et la frise des horizons en bas.
+\newcommand{\fbcover}[4]{%
+  \begin{titlepage}
+  \thispagestyle{empty}
+  \begin{tikzpicture}[remember picture,overlay]
+    \fill[fbnavydeep] (current page.south west) rectangle (current page.north east);
+    % bandes superieures
+    \fill[fborange] ([xshift=0mm,yshift=-0mm]current page.north west)
+      rectangle ([xshift=32mm,yshift=-9mm]current page.north west);
+    \fill[fbteal]   ([xshift=32mm,yshift=-0mm]current page.north west)
+      rectangle ([xshift=210mm,yshift=-9mm]current page.north west);
+
+    % ATTENTION : ne pas utiliser l'option « text width » de TikZ ici. Dans un
+    % noeud a text width, les espaces inter-mots se compriment fortement (le
+    % titre sort en « Lesdonnees duprojet ») et le texte se coupe en fin de
+    % ligne. Un \parbox dans un noeud sans text width ne presente pas ce
+    % defaut — verifie en comparant les deux rendus.
+    % titre
+    \node[anchor=north west]
+      at ([xshift=25mm,yshift=-92mm]current page.north west)
+      {\parbox{135mm}{\raggedright\fbserif\fontsize{31}{37}\selectfont
+        \bfseries\color{white} #1}};
+    % filet orange
+    \fill[fborange] ([xshift=25mm,yshift=-127mm]current page.north west)
+      rectangle ([xshift=63mm,yshift=-128.4mm]current page.north west);
+    % sous-titre
+    \node[anchor=north west]
+      at ([xshift=25mm,yshift=-136mm]current page.north west)
+      {\parbox{135mm}{\raggedright\fontsize{12.5}{17}\selectfont
+        \color{fbteal!35!white} #2}};
+    % metadonnees
+    \node[anchor=north west]
+      at ([xshift=25mm,yshift=-196mm]current page.north west)
+      {\parbox{145mm}{\raggedright\fontsize{9}{13}\selectfont\color{white!55} #3}};
+    \node[anchor=north west]
+      at ([xshift=25mm,yshift=-216mm]current page.north west)
+      {\parbox{145mm}{\raggedright\fontsize{9}{13}\selectfont\color{white!45} #4}};
+
+    % frise des horizons, en bas
+    \begin{scope}[shift={([xshift=25mm,yshift=48mm]current page.south west)}]
+      \draw[fbmuted!70,line width=0.7pt] (0,0) -- (150mm,0);
+      \foreach \x/\c/\lab in {%
+        0mm/white/Terme, 50mm/fbteal/Day-ahead,
+        87mm/fborange/Intraday, 122mm/fbred/{\'Equilibrage}, 150mm/white/{}}
+        {\fill[\c] (\x,0) circle (1.7mm);
+         \node[anchor=north west,text=\c,font=\fontsize{8.5}{10}\selectfont]
+           at ([xshift=-1.7mm,yshift=-3.5mm]\x,0) {\lab};}
+    \end{scope}
+  \end{tikzpicture}
+  \end{titlepage}}
+
+\endinput

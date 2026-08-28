@@ -310,23 +310,79 @@ def _tab_carte(cfg: Config) -> None:
 def _atlas_jours(_cfg: Config, version: str) -> list:
     """Journees pour lesquelles la meteo existe.
 
-    ``version`` n'est pas utilise dans le corps : il n'est la que pour ENTRER
-    dans la cle de cache. Sans lui, l'ajout d'une journee de meteo resterait
-    invisible jusqu'au redemarrage de l'application.
+    ``version`` n'est pas lu dans le corps : il n'est la que pour ENTRER dans
+    la cle de cache. Sans lui, l'ajout d'une journee resterait invisible
+    jusqu'au redemarrage.
     """
     return atlas.jours_meteo(_cfg)
 
 
-@st.cache_data(show_spinner="Construction de la carte...")
-def _atlas_figure(_cfg: Config, jour, heure, couche, cnec, actifs, version: str):
-    return atlas.figure_atlas(_cfg, jour, heure, couche, cnec, actifs)
+@st.cache_data(show_spinner="Construction de la carte...", max_entries=64)
+def _atlas_figure(_cfg: Config, jour, heure, couche, etats, version: str):
+    return atlas.figure_atlas(_cfg, jour, heure, couche, etats)
+
+
+@st.fragment
+def _atlas_carte(cfg: Config, jours: list, version: str) -> None:
+    """Carte et ses commandes, isolees dans un fragment.
+
+    Sans ``@st.fragment``, deplacer le curseur d'une heure relance TOUTE la
+    page : Streamlit reexecute le corps de tous les onglets, y compris ceux
+    qui chargent ``final_domain``. Mesure avant / apres : 15,2 s par
+    deplacement contre ~1,3 s pour la carte seule — soit 92 % du temps passe
+    ailleurs que dans ce qu'on regarde. Le fragment borne la reexecution a ce
+    bloc.
+    """
+    gauche, droite = st.columns([3, 1])
+    with droite:
+        st.markdown("**Fond continu**")
+        libelles = {c: v["libelle"] for c, v in atlas.COUCHES.items()}
+        couche = st.radio(
+            "Grandeur affichee",
+            options=[None, *libelles],
+            format_func=lambda c: "Aucun" if c is None else libelles[c],
+            index=3, label_visibility="collapsed",
+        )
+        st.markdown("**CNEC**")
+        etats = []
+        for cle, spec in atlas.ETATS.items():
+            defaut = cle == "actif"
+            if st.checkbox(spec["libelle"], value=defaut, help=spec["aide"],
+                           key=f"atlas_etat_{cle}"):
+                etats.append(cle)
+
+    with gauche:
+        # Les commandes de temps sont SOUS la carte : c'est la carte qu'on
+        # regarde en deplacant le curseur. Streamlit rend dans l'ordre du
+        # code, on reserve donc l'emplacement avant de lire l'heure.
+        emplacement = st.empty()
+        c1, c2 = st.columns([2, 3])
+        with c1:
+            if len(jours) > 1:
+                jour = st.select_slider(
+                    "Date", options=jours, value=jours[len(jours) // 2],
+                    format_func=lambda d: f"{d:%d/%m/%Y}",
+                )
+            else:
+                jour = jours[0]
+                st.caption(f"Une seule journee disponible : {jour:%d/%m/%Y}")
+        with c2:
+            heure = st.slider("Heure (UTC)", 0, 23, 12, format="%d h")
+
+    fig, notes = _atlas_figure(cfg, jour, heure, couche, tuple(etats), version)
+    emplacement.plotly_chart(fig, width="stretch")
+
+    messages = [notes.pop("cnec_n")] if "cnec_n" in notes else []
+    messages += [f"{k} : {v}" for k, v in notes.items()]
+    if messages:
+        st.caption(" · ".join(messages))
 
 
 def _tab_atlas(cfg: Config) -> None:
     st.caption(
         "Carte a un instant. Le fond continu porte une grandeur au choix ; les "
-        "CNEC se superposent en segments, epaisseur et couleur selon leur prix "
-        "ombre. Aucune tuile n'est appelee : la carte fonctionne hors ligne."
+        "CNEC se superposent, colores selon leur etat. Aucune tuile n'est "
+        "appelee : la carte fonctionne hors ligne."
     )
 
     version = data_version(cfg)
@@ -339,53 +395,11 @@ def _tab_atlas(cfg: Config) -> None:
         )
         return
 
-    gauche, droite = st.columns([3, 1])
-    with droite:
-        st.markdown("**Couches**")
-        libelles = {c: COUCHE["libelle"] for c, COUCHE in atlas.COUCHES.items()}
-        couche = st.radio(
-            "Fond continu",
-            options=[None, *libelles],
-            format_func=lambda c: "Aucun" if c is None else libelles[c],
-            index=3,  # production solaire par defaut
-        )
-        st.divider()
-        montrer_cnec = st.checkbox("Afficher les CNEC", value=True)
-        actifs = st.checkbox(
-            "Actifs uniquement", value=True, disabled=not montrer_cnec,
-            help="Prix ombre strictement positif : le CNEC a effectivement "
-                 "contraint le marche a cette heure.",
-        )
-
-    with gauche:
-        # Les commandes de temps sont SOUS la carte : c'est la carte qu'on
-        # regarde en deplacant le curseur, pas l'inverse. Streamlit rend dans
-        # l'ordre du code, on reserve donc l'emplacement avant de lire l'heure.
-        emplacement = st.empty()
-        c1, c2 = st.columns([2, 3])
-        with c1:
-            jour = st.select_slider(
-                "Date", options=jours, value=jours[len(jours) // 2],
-                format_func=lambda d: f"{d:%d/%m/%Y}",
-            ) if len(jours) > 1 else jours[0]
-            if len(jours) == 1:
-                st.caption(f"Une seule journee disponible : {jours[0]:%d/%m/%Y}")
-        with c2:
-            heure = st.slider("Heure (UTC)", 0, 23, 12, format="%d h")
-
-    fig, notes = _atlas_figure(cfg, jour, heure, couche, montrer_cnec, actifs, version)
-    emplacement.plotly_chart(fig, width="stretch")
+    _atlas_carte(cfg, jours, version)
 
     bornes = atlas.jours_cnec(cfg)
-    messages = []
-    if "cnec_n" in notes:
-        messages.append(notes.pop("cnec_n"))
-    for cle, note in notes.items():
-        messages.append(f"{cle} : {note}")
-    if messages:
-        st.caption(" · ".join(messages))
     st.caption(
-        f"Meteo disponible : {len(jours)} journee(s), de {min(jours):%d/%m/%Y} a "
+        f"Meteo : {len(jours)} journee(s), de {min(jours):%d/%m/%Y} a "
         f"{max(jours):%d/%m/%Y}."
         + (f" CNEC : de {bornes[0]:%d/%m/%Y} a {bornes[1]:%d/%m/%Y}." if bornes else "")
     )

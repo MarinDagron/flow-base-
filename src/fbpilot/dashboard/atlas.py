@@ -46,7 +46,9 @@ __all__ = [
     "jours_meteo",
     "jours_cnec",
     "champ_couche",
-    "segments_cnec",
+    "cnec_du_jour",
+    "etat_cnec",
+    "ETATS",
     "figure_atlas",
 ]
 
@@ -205,42 +207,111 @@ def _mailles_production(
         return mailles.with_columns(pl.col("mw_produit").alias("mw_recale"))
 
 
-def segments_cnec(
-    cfg: Config, jour: dt.date, heure: int, actifs_seulement: bool = True,
-    eps: float = 0.01,
-) -> pl.DataFrame | None:
-    """CNEC geolocalises de l'heure, avec leur prix ombre.
+# Etat d'un CNEC a un instant, du plus general au plus contraignant. L'ordre
+# compte : il gouverne l'empilement des traces, un CNEC actif devant rester
+# visible par-dessus les centaines de CNEC simplement publies.
+ETATS: dict[str, dict] = {
+    "publie": {
+        "libelle": "Publie",
+        "couleur": "#9AAAB4",
+        "aide": "Present au domaine final, sans contrainte active.",
+    },
+    "presolve": {
+        "libelle": "Presolve",
+        "couleur": "#E08A2B",
+        "aide": "Retenu apres presolve : non redondant, donc susceptible de "
+                "contraindre. C'est le vivier des contraintes actives.",
+    },
+    "actif": {
+        "libelle": "Actif (congestionne)",
+        "couleur": "#B32D1E",
+        "aide": "Prix ombre strictement positif : la contrainte a EFFECTIVEMENT "
+                "borne le marche a cette heure.",
+    },
+}
 
-    ``actifs_seulement`` distingue les deux couches demandees : tous les CNEC
-    publies dans les prix ombres de l'heure, ou seulement ceux dont le prix
-    depasse ``eps`` — c'est-a-dire ceux qui ont EFFECTIVEMENT contraint le
-    marche a cet instant.
+
+def cnec_du_jour(cfg: Config, jour: dt.date) -> pl.DataFrame | None:
+    """Tous les CNEC publies de la journee, geocodes une fois pour toutes.
+
+    Le geocodage coute ~3 s pour 606 noms et ne depend PAS de l'heure : le
+    sortir de la boucle horaire est ce qui rend le curseur utilisable. Mesure
+    sur le 1er juin 2025 : 555 CNEC localises sur 606, soit 92 %.
     """
     from fbpilot import explore as ex
 
     try:
-        sp = ex.load(cfg, "shadow_prices", layer="raw", start=jour, end=jour,
-                     columns=["mtu", "cnec_name", "tso", "shadow_price"])
+        fd = ex.load(cfg, "final_domain", layer="raw", start=jour, end=jour,
+                     columns=["cne_name"])
     except Exception:  # noqa: BLE001 - journee absente : couche vide, pas d'erreur
         return None
-    if sp.height == 0:
+    if fd.height == 0:
+        return None
+    noms = fd.select("cne_name").unique()
+    geo = match.geocoder_cnec(cfg, noms, colonne="cne_name")
+    return geo.filter(pl.col("geocode"))
+
+
+def etat_cnec(
+    cfg: Config, jour: dt.date, heure: int, eps: float = 0.01
+) -> pl.DataFrame | None:
+    """CNEC de l'heure, avec leur etat et leur prix ombre.
+
+    Trois etats emboites : tout CNEC est ``publie``, certains sont
+    ``presolve``, et parmi eux ceux dont le prix ombre est positif sont
+    ``actif``. On ne garde que le plus contraignant par ouvrage.
+    """
+    from fbpilot import explore as ex
+
+    base = cnec_du_jour(cfg, jour)
+    if base is None or base.height == 0:
         return None
 
-    sp = sp.with_columns(
+    try:
+        fd = ex.load(cfg, "final_domain", layer="raw", start=jour, end=jour,
+                     columns=["mtu", "cne_name", "tso", "presolved"])
+    except Exception:  # noqa: BLE001
+        return None
+    fd = fd.with_columns(
         pl.col("mtu").dt.convert_time_zone("UTC").dt.hour().alias("_h")
     ).filter(pl.col("_h") == heure)
-    if actifs_seulement:
-        sp = sp.filter(pl.col("shadow_price") > eps)
-    if sp.height == 0:
+    if fd.height == 0:
         return None
-
-    agg = (
-        sp.group_by("cnec_name")
-        .agg(pl.col("shadow_price").max(), pl.col("tso").first())
-        .sort("shadow_price", descending=True)
+    heure_ci = (
+        fd.group_by("cne_name")
+        .agg(pl.col("presolved").any(), pl.col("tso").first())
     )
-    geo = match.geocoder_cnec(cfg, agg)
-    return geo.filter(pl.col("geocode"))
+
+    # Le prix ombre vient d'un AUTRE jeu : final_domain ne le porte pas.
+    prix = pl.DataFrame(
+        schema={"cne_name": pl.String, "shadow_price": pl.Float64}
+    )
+    try:
+        sp = ex.load(cfg, "shadow_prices", layer="raw", start=jour, end=jour,
+                     columns=["mtu", "cnec_name", "shadow_price"])
+        sp = sp.with_columns(
+            pl.col("mtu").dt.convert_time_zone("UTC").dt.hour().alias("_h")
+        ).filter(pl.col("_h") == heure)
+        if sp.height:
+            prix = (
+                sp.group_by("cnec_name").agg(pl.col("shadow_price").max())
+                .rename({"cnec_name": "cne_name"})
+            )
+    except Exception:  # noqa: BLE001 - sans prix ombre, aucun CNEC n'est « actif »
+        pass
+
+    out = (
+        base.join(heure_ci, on="cne_name", how="inner")
+        .join(prix, on="cne_name", how="left")
+        .with_columns(pl.col("shadow_price").fill_null(0.0))
+        .with_columns(
+            pl.when(pl.col("shadow_price") > eps).then(pl.lit("actif"))
+            .when(pl.col("presolved")).then(pl.lit("presolve"))
+            .otherwise(pl.lit("publie"))
+            .alias("etat")
+        )
+    )
+    return out
 
 
 def _traces_fond(fond: pl.DataFrame) -> list[go.Scatter]:
@@ -268,8 +339,7 @@ def figure_atlas(
     jour: dt.date,
     heure: int,
     couche_fond: str | None,
-    montrer_cnec: bool,
-    cnec_actifs_seulement: bool,
+    etats_montres: tuple[str, ...] = ("actif",),
     emprise: tuple[float, float, float, float] = EMPRISE,
     saturation: float = 99.0,
 ) -> tuple[go.Figure, dict]:
@@ -308,16 +378,20 @@ def figure_atlas(
     for trace in _traces_fond(frontieres.charger(cfg)):
         fig.add_trace(trace)
 
-    if montrer_cnec:
-        cnec = segments_cnec(cfg, jour, heure, cnec_actifs_seulement)
+    if etats_montres:
+        cnec = etat_cnec(cfg, jour, heure)
         if cnec is None or cnec.height == 0:
-            notes["cnec"] = (
-                "aucun CNEC actif geolocalise a cette heure"
-                if cnec_actifs_seulement else "aucun CNEC a cette heure"
-            )
+            notes["cnec"] = "aucun CNEC geolocalise a cette heure"
         else:
-            fig.add_traces(_traces_cnec(cnec))
-            notes["cnec_n"] = f"{cnec.height} CNEC traces"
+            garde = cnec.filter(pl.col("etat").is_in(list(etats_montres)))
+            fig.add_traces(_traces_cnec(garde))
+            compte = (
+                cnec.group_by("etat").len()
+                .sort("len", descending=True).iter_rows()
+            )
+            notes["cnec_n"] = " · ".join(
+                f"{n} {ETATS[e]['libelle'].lower()}" for e, n in compte
+            )
 
     fig.update_layout(
         height=640, margin={"l": 10, "r": 10, "t": 30, "b": 10},
@@ -336,53 +410,66 @@ def figure_atlas(
 
 
 def _traces_cnec(cnec: pl.DataFrame) -> list[go.Scatter]:
-    """Segments des CNEC, epaisseur croissante avec le prix ombre."""
-    pmax = max(float(cnec["shadow_price"].max() or 1.0), 1e-6)
-    lignes: list[go.Scatter] = []
-    xs: list[float | None] = []
-    ys: list[float | None] = []
-    survol: list[str] = []
-    px: list[float] = []
-    py: list[float] = []
+    """Un trace par ETAT, chacun de sa couleur.
 
-    for r in cnec.iter_rows(named=True):
-        degenere = r["cle_a"] == r["cle_b"]
-        etiquette = (
-            f"{r['cnec_name'].strip()}<br>{r['tso']} · "
-            f"{r['shadow_price']:.1f} EUR/MWh<br>"
-            f"{osm.nom_affichage(r['osm_a'] or '')}"
-            + ("" if degenere else f" → {osm.nom_affichage(r['osm_b'] or '')}")
-        )
-        if not degenere:
-            xs.extend([r["lon_a"], r["lon_b"], None])
-            ys.extend([r["lat_a"], r["lat_b"], None])
-        px.append((r["lon_a"] + r["lon_b"]) / 2)
-        py.append((r["lat_a"] + r["lat_b"]) / 2)
-        survol.append(etiquette)
+    Un trace par etat plutot qu'un par CNEC : cinq cents traces feraient une
+    legende illisible et une figure lourde. Les valeurs manquantes coupent la
+    ligne entre deux ouvrages sans multiplier les objets.
 
-    if xs:
-        lignes.append(
+    Les etats sont empiles du plus general au plus contraignant, pour qu'un
+    CNEC actif reste visible par-dessus les centaines de CNEC publies.
+    """
+    traces: list[go.Scatter] = []
+    for etat, spec in ETATS.items():
+        sous = cnec.filter(pl.col("etat") == etat)
+        if sous.height == 0:
+            continue
+        xs: list[float | None] = []
+        ys: list[float | None] = []
+        px: list[float] = []
+        py: list[float] = []
+        survol: list[str] = []
+        for r in sous.iter_rows(named=True):
+            degenere = r["cle_a"] == r["cle_b"]
+            if not degenere:
+                xs.extend([r["lon_a"], r["lon_b"], None])
+                ys.extend([r["lat_a"], r["lat_b"], None])
+            px.append((r["lon_a"] + r["lon_b"]) / 2)
+            py.append((r["lat_a"] + r["lat_b"]) / 2)
+            prix = r.get("shadow_price") or 0.0
+            survol.append(
+                f"<b>{r['cne_name'].strip()}</b><br>{r.get('tso', '')} · "
+                f"{spec['libelle']}"
+                + (f"<br>{prix:.1f} EUR/MWh" if prix > 0 else "")
+                + f"<br>{osm.nom_affichage(r['osm_a'] or '')}"
+                + ("" if degenere else f" &#8594; {osm.nom_affichage(r['osm_b'] or '')}")
+            )
+        if xs:
+            traces.append(
+                go.Scatter(
+                    x=xs, y=ys, mode="lines",
+                    line={"color": spec["couleur"],
+                          "width": 3 if etat == "actif" else 1.2},
+                    opacity=1.0 if etat == "actif" else 0.55,
+                    hoverinfo="skip", showlegend=False,
+                    legendgroup=etat,
+                )
+            )
+        # Un marqueur au milieu porte l'infobulle : sur un segment, le survol
+        # ne fonctionne qu'au pixel pres, et un ouvrage court resterait
+        # inatteignable.
+        traces.append(
             go.Scatter(
-                x=xs, y=ys, mode="lines",
-                line={"color": "#8E2F22", "width": 2},
-                hoverinfo="skip", name="CNEC", showlegend=True,
+                x=px, y=py, mode="markers",
+                marker={
+                    "size": 11 if etat == "actif" else 6,
+                    "color": spec["couleur"],
+                    "opacity": 0.95 if etat == "actif" else 0.5,
+                    "line": {"color": "white", "width": 1 if etat == "actif" else 0},
+                },
+                text=survol, hovertemplate="%{text}<extra></extra>",
+                name=f"{spec['libelle']} ({sous.height})",
+                legendgroup=etat, showlegend=True,
             )
         )
-    # Un point au milieu porte l'infobulle et la taille : sur un segment, le
-    # survol ne fonctionne qu'au pixel pres, et un ouvrage tres actif mais
-    # court resterait invisible.
-    lignes.append(
-        go.Scatter(
-            x=px, y=py, mode="markers",
-            marker={
-                "size": 8 + 22 * (cnec["shadow_price"].to_numpy() / pmax),
-                "color": cnec["shadow_price"].to_list(),
-                "colorscale": "Reds", "opacity": 0.85,
-                "line": {"color": "#8E2F22", "width": 1},
-                "showscale": False,
-            },
-            text=survol, hovertemplate="%{text}<extra></extra>",
-            name="prix ombre", showlegend=True,
-        )
-    )
-    return lignes
+    return traces

@@ -63,10 +63,11 @@ def test_safe_tab_isole_une_exception():
     chaque rechargement -- ``st.tabs`` ne fait que les masquer en CSS, pas
     sauter leur execution.
 
-    L'onglet A5 a depuis ete retire, mais le filet reste indispensable : la
-    cause n'etait pas cet onglet-la, c'est la semantique de ``st.tabs``.
-    N'importe quel onglet futur peut se trouver dans le meme cas."""
-    from fbpilot.dashboard.app import _safe_tab
+    L'onglet A5 a depuis ete retire et l'application reduite au seul Atlas ;
+    les onglets d'analyse vivent dans ``dashboard/analyses.py``, mis de cote.
+    Le filet reste teste parce que la cause n'etait pas cet onglet-la mais la
+    semantique de ``st.tabs`` : tout onglet reintroduit s'y heurtera."""
+    from fbpilot.dashboard.analyses import _safe_tab
 
     def _boom(cfg):
         raise MemoryError("simule le plantage observe sur final_domain")

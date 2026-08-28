@@ -47,6 +47,8 @@ __all__ = [
     "jours_cnec",
     "champ_couche",
     "cnec_du_jour",
+    "COUCHES_ZONE",
+    "valeurs_zone",
     "etat_cnec",
     "ETATS",
     "figure_atlas",
@@ -94,6 +96,33 @@ COUCHES: dict[str, dict] = {
         "palette": "Turbo",
     },
 }
+
+
+# Grandeurs definies PAR ZONE DE MARCHE, et non en tout point. Elles se
+# peignent par aplat sur le polygone du pays : les interpoler suggererait une
+# variation continue a l'interieur d'une zone, alors qu'un prix zonal est le
+# meme partout dans la zone — c'est toute la definition d'une zone de marche.
+COUCHES_ZONE: dict[str, dict] = {
+    "prix": {
+        "libelle": "Prix spot (day-ahead)",
+        "unite": "EUR/MWh",
+        "palette": "RdYlBu_r",
+        "divergente": False,
+    },
+    "position": {
+        "libelle": "Position nette",
+        "unite": "MW",
+        "palette": "RdBu_r",
+        # Le zero a un sens : exportateur d'un cote, importateur de l'autre.
+        # L'echelle doit donc etre centree, sans quoi la couleur du milieu
+        # tomberait sur une valeur arbitraire.
+        "divergente": True,
+    },
+}
+
+# Zones du fichier `net_positions` qui ne sont pas des pays : hubs virtuels et
+# frontieres ALEGrO. Elles n'ont pas de polygone et ne se peignent pas.
+_NON_PAYS = {"ALBE", "ALDE"}
 
 
 def _dossier_meteo(cfg: Config) -> Path:
@@ -314,6 +343,106 @@ def etat_cnec(
     return out
 
 
+def valeurs_zone(
+    cfg: Config, quoi: str, jour: dt.date, heure: int
+) -> dict[str, float] | None:
+    """Valeur zonale a l'heure demandee, par code pays ISO.
+
+    Les deux sources ont des formes opposees. ``net_positions`` est LARGE — une
+    colonne par zone — tandis que les prix vivent dans un fichier par zone. On
+    ramene les deux au meme dictionnaire.
+
+    A partir du 1er octobre 2025 ces jeux passent au quart d'heure ; on moyenne
+    sur l'heure pour rester joignable a la meteo, qui reste horaire.
+    """
+    from fbpilot import explore as ex
+
+    if quoi == "position":
+        try:
+            df = ex.load(cfg, "net_positions", layer="raw", start=jour, end=jour)
+        except Exception:  # noqa: BLE001 - journee absente : couche vide
+            return None
+        if df.height == 0:
+            return None
+        df = df.with_columns(
+            pl.col("mtu").dt.convert_time_zone("UTC").dt.hour().alias("_h")
+        ).filter(pl.col("_h") == heure)
+        if df.height == 0:
+            return None
+        out = {}
+        for c in df.columns:
+            if c.startswith("_") or c in {"mtu"} or c in _NON_PAYS:
+                continue
+            # Les hubs virtuels portent un underscore (DE_NO2_BigHub) ; seul
+            # DE_LU est une vraie zone a deux lettres composee.
+            iso = "DE" if c == "DE_LU" else c
+            if len(iso) != 2:
+                continue
+            v = df[c].mean()
+            if v is not None:
+                out[iso] = float(v)
+        return out or None
+
+    zones = {
+        "FR": "FR", "DE": "DE_LU", "BE": "BE", "NL": "NL", "AT": "AT",
+        "CZ": "CZ", "PL": "PL", "SK": "SK", "HU": "HU", "SI": "SI",
+        "HR": "HR", "RO": "RO", "CH": "CH",
+    }
+    out = {}
+    for iso, zone in zones.items():
+        try:
+            df = ex.load(cfg, f"entsoe_prices__{zone.lower()}", layer="raw",
+                         start=jour, end=jour,
+                         columns=["mtu_local", "price_eur_mwh"])
+        except Exception:  # noqa: BLE001 - zone non collectee : simplement absente
+            continue
+        if df.height == 0:
+            continue
+        df = df.with_columns(
+            pl.col("mtu_local").dt.convert_time_zone("UTC").dt.hour().alias("_h")
+        ).filter(pl.col("_h") == heure)
+        if df.height:
+            v = df["price_eur_mwh"].mean()
+            if v is not None:
+                out[iso] = float(v)
+    return out or None
+
+
+def _traces_zone(fond: pl.DataFrame, valeurs: dict[str, float],
+                 spec: dict) -> list[go.Scatter]:
+    """Aplat colore par pays, un trace par pays pour porter l'infobulle."""
+    import plotly.colors as pc
+
+    vals = list(valeurs.values())
+    if spec["divergente"]:
+        borne = max(abs(min(vals)), abs(max(vals))) or 1.0
+        vmin, vmax = -borne, borne
+    else:
+        vmin, vmax = min(vals), max(vals)
+    etendue = (vmax - vmin) or 1.0
+
+    traces = []
+    for r in fond.iter_rows(named=True):
+        v = valeurs.get(r["iso"])
+        if v is None:
+            continue
+        couleur = pc.sample_colorscale(
+            spec["palette"], [(v - vmin) / etendue], colortype="rgb"
+        )[0]
+        traces.append(
+            go.Scatter(
+                x=r["lon"], y=r["lat"], fill="toself",
+                fillcolor=couleur, opacity=0.75,
+                line={"color": "rgba(0,0,0,0)", "width": 0},
+                hoveron="fills",
+                text=f"<b>{r['pays']}</b><br>{v:,.1f} {spec['unite']}"
+                     .replace(",", " "),
+                hoverinfo="text", showlegend=False, zorder=2,
+            )
+        )
+    return traces
+
+
 def _traces_fond(fond: pl.DataFrame) -> list[go.Scatter]:
     """Frontieres en un seul trace, separees par des NaN.
 
@@ -340,6 +469,7 @@ def figure_atlas(
     heure: int,
     couche_fond: str | None,
     etats_montres: tuple[str, ...] = ("actif",),
+    couche_zone: str | None = None,
     emprise: tuple[float, float, float, float] = EMPRISE,
     saturation: float = 99.0,
 ) -> tuple[go.Figure, dict]:
@@ -375,7 +505,20 @@ def figure_atlas(
                 )
             )
 
-    for trace in _traces_fond(frontieres.charger(cfg)):
+    fond = frontieres.charger(cfg)
+
+    # L'aplat zonal se pose SOUS les traits de frontiere : peint par-dessus, il
+    # effacerait le decoupage qu'il est justement cense qualifier.
+    if couche_zone:
+        valeurs = valeurs_zone(cfg, couche_zone, jour, heure)
+        if not valeurs:
+            notes[couche_zone] = "donnee absente pour cette heure"
+        else:
+            spec = COUCHES_ZONE[couche_zone]
+            fig.add_traces(_traces_zone(fond, valeurs, spec))
+            notes["zone_n"] = f"{len(valeurs)} zones : {spec['libelle'].lower()}"
+
+    for trace in _traces_fond(fond):
         fig.add_trace(trace)
 
     if etats_montres:

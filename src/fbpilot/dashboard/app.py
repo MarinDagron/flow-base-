@@ -54,23 +54,130 @@ def _jours(_cfg: Config, version: str) -> list:
 # max_entries dimensionne pour deux journees completes (24 h x 2) plus les
 # variantes de couche : le precalcul ci-dessous n'a d'interet que si le cache
 # ne se vide pas au fur et a mesure qu'il se remplit.
-@st.cache_data(show_spinner=False, max_entries=128)
-def _figure(_cfg: Config, jour, heure, couche, etats, version: str):
-    return atlas.figure_atlas(_cfg, jour, heure, couche, etats)
+@st.cache_data(show_spinner=False, max_entries=256)
+def _figure(_cfg: Config, jour, heure, couche, etats, zone, version: str):
+    return atlas.figure_atlas(_cfg, jour, heure, couche, etats, zone)
 
 
-def _precalculer(cfg: Config, jour, couche, etats, version: str) -> None:
+def _precalculer(cfg: Config, jour, couche, etats, zone, version: str) -> None:
     """Remplit le cache pour les 24 heures de la journee.
 
-    Le curseur devient alors instantane : chaque heure est deja construite.
-    Le cout est paye une fois, visiblement, avec une barre de progression —
-    plutot que ressenti a chaque deplacement sans qu'on sache pourquoi.
+    Le curseur — et surtout la lecture automatique — devient alors fluide :
+    chaque heure est deja construite. Le cout est paye une fois, visiblement,
+    avec une barre de progression, plutot que ressenti a chaque pas sans qu'on
+    sache pourquoi.
     """
     barre = st.progress(0.0, "Precalcul des 24 heures...")
     for h in range(24):
-        _figure(cfg, jour, h, couche, etats, version)
+        _figure(cfg, jour, h, couche, etats, zone, version)
         barre.progress((h + 1) / 24, f"Precalcul... {h + 1}/24 heures")
     barre.empty()
+
+
+def _carte(cfg: Config, jours: list, version: str) -> None:
+    """Carte, commandes de temps et lecture automatique.
+
+    Le tout dans UN fragment : la lecture avance l'heure toutes les N secondes,
+    et seul ce bloc est reexecute. Sans fragment, chaque pas relancerait la
+    page entiere.
+    """
+    st.session_state.setdefault("heure", 12)
+    st.session_state.setdefault("lecture", False)
+
+    with st.sidebar:
+        st.markdown("**Fond continu**")
+        libelles = {c: v["libelle"] for c, v in atlas.COUCHES.items()}
+        couche = st.radio(
+            "Grandeur affichee", options=[None, *libelles],
+            format_func=lambda c: "Aucun" if c is None else libelles[c],
+            index=3, label_visibility="collapsed",
+        )
+        st.markdown("**Aplat par zone de marche**")
+        zonaux = {c: v["libelle"] for c, v in atlas.COUCHES_ZONE.items()}
+        zone = st.radio(
+            "Grandeur zonale", options=[None, *zonaux],
+            format_func=lambda c: "Aucun" if c is None else zonaux[c],
+            index=0, label_visibility="collapsed",
+            help="Un prix ou une position nette vaut pour TOUTE la zone : on "
+                 "les peint par aplat, sans interpolation. C'est la definition "
+                 "meme d'une zone de marche.",
+        )
+        st.markdown("**CNEC**")
+        etats = tuple(
+            cle for cle, spec in atlas.ETATS.items()
+            if st.checkbox(spec["libelle"], value=(cle == "actif"),
+                           help=spec["aide"], key=f"etat_{cle}")
+        )
+
+    if len(jours) > 1:
+        jour = st.select_slider(
+            "Date", options=jours, value=jours[len(jours) // 2],
+            format_func=lambda d: f"{d:%d/%m/%Y}",
+        )
+    else:
+        jour = jours[0]
+
+    with st.sidebar:
+        st.divider()
+        if st.button("Precalculer les 24 heures", width="stretch",
+                     help="Construit et met en cache les 24 cartes. "
+                          "A lancer avant la lecture pour qu'elle soit fluide."):
+            _precalculer(cfg, jour, couche, etats, zone, version)
+
+    _animation(cfg, jour, couche, etats, zone, version, len(jours) == 1)
+
+
+def _animation(cfg, jour, couche, etats, zone, version, jour_unique) -> None:
+    lecture = st.session_state["lecture"]
+    # run_every n'est arme que pendant la lecture : une page au repos ne doit
+    # rien recalculer.
+    vitesse = st.session_state.get("vitesse", 1.0)
+
+    @st.fragment(run_every=vitesse if lecture else None)
+    def _bloc() -> None:
+        if st.session_state["lecture"]:
+            # L'heure avance AVANT le trace : le premier rafraichissement
+            # montre ainsi l'heure suivante, et non deux fois la meme.
+            st.session_state["heure"] = (st.session_state["heure"] + 1) % 24
+
+        fig, notes = _figure(cfg, jour, st.session_state["heure"], couche,
+                             etats, zone, version)
+        st.plotly_chart(fig, width="stretch")
+
+        c1, c2, c3 = st.columns([1, 4, 2])
+        with c1:
+            libelle = "Pause" if st.session_state["lecture"] else "Lecture"
+            if st.button(libelle, width="stretch", key="bouton_lecture"):
+                st.session_state["lecture"] = not st.session_state["lecture"]
+                st.rerun()
+        with c2:
+            # Le curseur est desactive pendant la lecture : deux sources
+            # concurrentes pour la meme valeur donneraient un affichage qui
+            # saute d'avant en arriere.
+            h = st.slider("Heure (UTC)", 0, 23, st.session_state["heure"],
+                          format="%d h", disabled=st.session_state["lecture"],
+                          key="curseur_heure")
+            if not st.session_state["lecture"] and h != st.session_state["heure"]:
+                st.session_state["heure"] = h
+                st.rerun(scope="fragment")
+        with c3:
+            st.select_slider(
+                "Vitesse", options=[0.5, 1.0, 2.0, 3.0], value=vitesse,
+                format_func=lambda v: f"{v:g} s/h", key="vitesse",
+                disabled=st.session_state["lecture"],
+                help="Delai entre deux heures pendant la lecture. Regler avant "
+                     "de lancer.",
+            )
+
+        if jour_unique:
+            st.caption(f"Une seule journee disponible : {jour:%d/%m/%Y}")
+        messages = [notes.pop("cnec_n")] if "cnec_n" in notes else []
+        messages += [notes.pop("zone_n")] if "zone_n" in notes else []
+        messages += [f"{k} : {v}" for k, v in notes.items()]
+        if messages:
+            st.caption(" · ".join(messages))
+
+    _bloc()
 
 
 def main() -> None:
@@ -94,54 +201,7 @@ def main() -> None:
         )
         return
 
-    gauche, droite = st.columns([3, 1])
-    with droite:
-        st.markdown("**Fond continu**")
-        libelles = {c: v["libelle"] for c, v in atlas.COUCHES.items()}
-        couche = st.radio(
-            "Grandeur affichee",
-            options=[None, *libelles],
-            format_func=lambda c: "Aucun" if c is None else libelles[c],
-            index=3, label_visibility="collapsed",
-        )
-        st.markdown("**CNEC**")
-        etats = [
-            cle for cle, spec in atlas.ETATS.items()
-            if st.checkbox(spec["libelle"], value=(cle == "actif"),
-                           help=spec["aide"], key=f"etat_{cle}")
-        ]
-
-    with gauche:
-        # Les commandes de temps sont SOUS la carte : c'est la carte qu'on
-        # regarde en deplacant le curseur. Streamlit rend dans l'ordre du
-        # code, on reserve donc l'emplacement avant de lire l'heure.
-        emplacement = st.empty()
-        c1, c2 = st.columns([2, 3])
-        with c1:
-            if len(jours) > 1:
-                jour = st.select_slider(
-                    "Date", options=jours, value=jours[len(jours) // 2],
-                    format_func=lambda d: f"{d:%d/%m/%Y}",
-                )
-            else:
-                jour = jours[0]
-                st.caption(f"Une seule journee disponible : {jour:%d/%m/%Y}")
-        with c2:
-            heure = st.slider("Heure (UTC)", 0, 23, 12, format="%d h")
-
-    cles = tuple(etats)
-    if st.sidebar.button("Precalculer les 24 heures", width="stretch",
-                         help="Construit et met en cache les 24 cartes de la "
-                              "journee. Le curseur devient instantane ensuite."):
-        _precalculer(cfg, jour, couche, cles, version)
-
-    fig, notes = _figure(cfg, jour, heure, couche, cles, version)
-    emplacement.plotly_chart(fig, width="stretch")
-
-    messages = [notes.pop("cnec_n")] if "cnec_n" in notes else []
-    messages += [f"{k} : {v}" for k, v in notes.items()]
-    if messages:
-        st.caption(" · ".join(messages))
+    _carte(cfg, jours, version)
 
     bornes = atlas.jours_cnec(cfg)
     st.caption(
